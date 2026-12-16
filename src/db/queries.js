@@ -75,12 +75,12 @@ export async function incrementStat(userId, stat, amount = 1) {
 /**
  * Get a user's profile stats (zeros if the user has no row yet).
  * @param {string} userId
- * @returns {Promise<{gold: number, bounties_collected: number, roshans_killed: number}>}
+ * @returns {Promise<{gold: number, bounties_collected: number, roshans_killed: number, gear: string[]}>}
  */
 export async function getUserStats(userId) {
   const { data, error } = await supabase
     .from('bounty_users')
-    .select('gold, bounties_collected, roshans_killed')
+    .select('gold, bounties_collected, roshans_killed, gear')
     .eq('user_id', userId)
     .maybeSingle();
 
@@ -89,7 +89,27 @@ export async function getUserStats(userId) {
     gold: data?.gold ?? 0,
     bounties_collected: data?.bounties_collected ?? 0,
     roshans_killed: data?.roshans_killed ?? 0,
+    gear: data?.gear ?? [],
   };
+}
+
+/**
+ * Gear owned by each of the given users (users without a row get []).
+ * @param {string[]} userIds
+ * @returns {Promise<Map<string, string[]>>}
+ */
+export async function getGearForUsers(userIds) {
+  const result = new Map(userIds.map((id) => [id, []]));
+  if (userIds.length === 0) return result;
+
+  const { data, error } = await supabase
+    .from('bounty_users')
+    .select('user_id, gear')
+    .in('user_id', userIds);
+
+  if (error) throw error;
+  for (const row of data ?? []) result.set(row.user_id, row.gear ?? []);
+  return result;
 }
 
 /**
@@ -118,25 +138,25 @@ export async function releaseGiveClaim(userId) {
 }
 
 /**
- * Reset a single user's gold to 0.
+ * Reset a single user's gold to 0 and take away their gear.
  * @param {string} userId
  */
 export async function resetUser(userId) {
   const { error } = await supabase
     .from('bounty_users')
-    .update({ gold: 0, updated_at: new Date().toISOString() })
+    .update({ gold: 0, gear: [], updated_at: new Date().toISOString() })
     .eq('user_id', userId);
 
   if (error) throw error;
 }
 
 /**
- * Reset all users' gold to 0.
+ * Reset all users' gold to 0 and take away their gear.
  */
 export async function resetAllUsers() {
   const { error } = await supabase
     .from('bounty_users')
-    .update({ gold: 0, updated_at: new Date().toISOString() })
+    .update({ gold: 0, gear: [], updated_at: new Date().toISOString() })
     .neq('user_id', ''); // match all rows
 
   if (error) throw error;
@@ -156,6 +176,108 @@ export async function getLeaderboard(limit = 10) {
 
   if (error) throw error;
   return data ?? [];
+}
+
+// ============================================================
+// Shop – shop_purchases / role_grants tables
+// ============================================================
+
+/**
+ * Atomically buy an item (see shop_purchase in db/schema.sql).
+ * @param {{userId: string, itemId: string, price: number, limit: number|null,
+ *          status: 'delivered'|'pending', gearKey: string|null}} p
+ * @returns {Promise<{code: 'ok'|'no_funds'|'limit_reached'|'already_owned', purchaseId: number|null}>}
+ */
+export async function shopPurchase({ userId, itemId, price, limit, status, gearKey }) {
+  const { data, error } = await supabase.rpc('shop_purchase', {
+    p_user_id: userId,
+    p_item_id: itemId,
+    p_price: price,
+    p_limit: limit,
+    p_status: status,
+    p_gear_key: gearKey,
+  });
+
+  if (error) throw error;
+  if (typeof data === 'string' && data.startsWith('ok:')) {
+    return { code: 'ok', purchaseId: Number(data.slice(3)) };
+  }
+  return { code: data, purchaseId: null };
+}
+
+/**
+ * Undo a purchase: gold back, status 'refunded', gear piece removed.
+ * @param {number} purchaseId
+ * @returns {Promise<boolean>} false if it was already refunded / doesn't exist
+ */
+export async function shopRefund(purchaseId) {
+  const { data, error } = await supabase.rpc('shop_refund', { p_purchase_id: purchaseId });
+  if (error) throw error;
+  return data;
+}
+
+/**
+ * The user's not-yet-removed grant of this role (latest expiry first), or null.
+ * @param {string} userId
+ * @param {string} roleId
+ * @returns {Promise<{id: number, user_id: string, item_id: string, role_id: string, expires_at: string}|null>}
+ */
+export async function getActiveRoleGrant(userId, roleId) {
+  const { data, error } = await supabase
+    .from('role_grants')
+    .select('id, user_id, item_id, role_id, expires_at')
+    .eq('user_id', userId)
+    .eq('role_id', roleId)
+    .is('removed_at', null)
+    .order('expires_at', { ascending: false })
+    .limit(1)
+    .maybeSingle();
+
+  if (error) throw error;
+  return data;
+}
+
+/**
+ * Create a role grant, or move an existing one's expiry (when `id` is given).
+ * @param {{id?: number, userId: string, itemId: string, roleId: string, expiresAt: Date}} grant
+ */
+export async function upsertRoleGrant({ id, userId, itemId, roleId, expiresAt }) {
+  const query = id
+    ? supabase.from('role_grants').update({ expires_at: expiresAt.toISOString() }).eq('id', id)
+    : supabase.from('role_grants').insert({
+        user_id: userId,
+        item_id: itemId,
+        role_id: roleId,
+        expires_at: expiresAt.toISOString(),
+      });
+
+  const { error } = await query;
+  if (error) throw error;
+}
+
+/**
+ * Grants whose time is up but whose role hasn't been taken away yet.
+ * @returns {Promise<Array<{id: number, user_id: string, item_id: string, role_id: string, expires_at: string}>>}
+ */
+export async function getExpiredRoleGrants() {
+  const { data, error } = await supabase
+    .from('role_grants')
+    .select('id, user_id, item_id, role_id, expires_at')
+    .is('removed_at', null)
+    .lte('expires_at', new Date().toISOString());
+
+  if (error) throw error;
+  return data ?? [];
+}
+
+/** @param {number} id */
+export async function markRoleGrantRemoved(id) {
+  const { error } = await supabase
+    .from('role_grants')
+    .update({ removed_at: new Date().toISOString() })
+    .eq('id', id);
+
+  if (error) throw error;
 }
 
 // ============================================================
@@ -224,6 +346,31 @@ export async function clearSchedule() {
     .eq('id', 1);
 
   if (error) throw error;
+}
+
+// ============================================================
+// Roshan scheduler persistence – roshan_schedule table
+// ============================================================
+
+/** @param {Date} date */
+export async function persistRoshanNextSpawnAt(date) {
+  const { error } = await supabase
+    .from('roshan_schedule')
+    .upsert({ id: 1, next_spawn_at: date.toISOString() }, { onConflict: 'id' });
+
+  if (error) throw error;
+}
+
+/** @returns {Promise<Date|null>} */
+export async function getRoshanNextSpawnAt() {
+  const { data, error } = await supabase
+    .from('roshan_schedule')
+    .select('next_spawn_at')
+    .eq('id', 1)
+    .maybeSingle();
+
+  if (error) throw error;
+  return data ? new Date(data.next_spawn_at) : null;
 }
 
 // ============================================================
