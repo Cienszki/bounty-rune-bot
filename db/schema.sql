@@ -209,3 +209,137 @@ BEGIN
   UPDATE bounty_users SET last_give_at = NULL WHERE user_id = p_user_id;
 END;
 $$;
+
+-- ============================================================
+-- Shop: /kup, /nagrody, gear for Roshan (migration: safe to re-run)
+-- ============================================================
+
+-- Gear pieces the player owns (ids from src/utils/shopCatalog.js GEAR)
+ALTER TABLE bounty_users ADD COLUMN IF NOT EXISTS gear TEXT[] NOT NULL DEFAULT '{}';
+
+-- Every purchase. status: 'delivered' (role, gear), 'pending' (manual,
+-- waits for an admin), 'refunded' (gold returned, not counted in limits).
+CREATE TABLE IF NOT EXISTS shop_purchases (
+  id           BIGSERIAL PRIMARY KEY,
+  user_id      TEXT NOT NULL,
+  item_id      TEXT NOT NULL,
+  price        INTEGER NOT NULL,
+  status       TEXT NOT NULL DEFAULT 'delivered',
+  purchased_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  fulfilled_at TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS shop_purchases_item_idx ON shop_purchases (item_id, purchased_at);
+
+-- Timed Discord roles bought in the shop. removed_at is set once the bot
+-- took the role away (or the member/role no longer exists).
+CREATE TABLE IF NOT EXISTS role_grants (
+  id         BIGSERIAL PRIMARY KEY,
+  user_id    TEXT NOT NULL,
+  item_id    TEXT NOT NULL,
+  role_id    TEXT NOT NULL,
+  expires_at TIMESTAMPTZ NOT NULL,
+  removed_at TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS role_grants_active_idx ON role_grants (expires_at) WHERE removed_at IS NULL;
+
+-- Automatic Roshan scheduler state (singleton row, like bounty_schedule)
+CREATE TABLE IF NOT EXISTS roshan_schedule (
+  id             INTEGER PRIMARY KEY DEFAULT 1 CHECK (id = 1),
+  next_spawn_at  TIMESTAMPTZ NOT NULL
+);
+
+-- Atomic purchase. Returns 'ok:<purchase_id>' | 'no_funds' | 'limit_reached' | 'already_owned'.
+-- p_limit:    max sales of this item in the current calendar year (Europe/Warsaw)
+--             across all players, refunds excluded; NULL = unlimited.
+-- p_gear_key: gear id to add to bounty_users.gear (one per player); NULL for non-gear.
+-- The advisory lock serialises purchases of the same item, so two players
+-- can't both buy the last unit; the row lock guards the buyer's balance.
+CREATE OR REPLACE FUNCTION shop_purchase(
+  p_user_id  TEXT,
+  p_item_id  TEXT,
+  p_price    INTEGER,
+  p_limit    INTEGER,
+  p_status   TEXT,
+  p_gear_key TEXT
+)
+RETURNS TEXT
+LANGUAGE plpgsql
+SECURITY DEFINER
+AS $$
+DECLARE
+  v_gold INTEGER;
+  v_gear TEXT[];
+  v_sold INTEGER;
+  v_id   BIGINT;
+BEGIN
+  PERFORM pg_advisory_xact_lock(hashtext('shop_purchase:' || p_item_id));
+
+  IF p_limit IS NOT NULL THEN
+    SELECT COUNT(*) INTO v_sold
+    FROM shop_purchases
+    WHERE item_id = p_item_id
+      AND status <> 'refunded'
+      AND purchased_at >= (date_trunc('year', NOW() AT TIME ZONE 'Europe/Warsaw') AT TIME ZONE 'Europe/Warsaw');
+
+    IF v_sold >= p_limit THEN
+      RETURN 'limit_reached';
+    END IF;
+  END IF;
+
+  SELECT gold, gear INTO v_gold, v_gear FROM bounty_users WHERE user_id = p_user_id FOR UPDATE;
+
+  IF p_gear_key IS NOT NULL AND p_gear_key = ANY(COALESCE(v_gear, '{}')) THEN
+    RETURN 'already_owned';
+  END IF;
+
+  IF v_gold IS NULL OR v_gold < p_price THEN
+    RETURN 'no_funds';
+  END IF;
+
+  UPDATE bounty_users
+  SET gold = gold - p_price,
+      gear = CASE WHEN p_gear_key IS NULL THEN gear ELSE array_append(gear, p_gear_key) END,
+      updated_at = NOW()
+  WHERE user_id = p_user_id;
+
+  INSERT INTO shop_purchases (user_id, item_id, price, status)
+  VALUES (p_user_id, p_item_id, p_price, p_status)
+  RETURNING id INTO v_id;
+
+  RETURN 'ok:' || v_id;
+END;
+$$;
+
+-- Undo a purchase: gold back, purchase marked 'refunded', gear piece removed.
+-- (Gear purchases store the gear id as item_id; other item ids never appear
+-- in bounty_users.gear, so array_remove is a no-op for them.)
+-- Returns FALSE if the purchase doesn't exist or was already refunded.
+CREATE OR REPLACE FUNCTION shop_refund(p_purchase_id BIGINT)
+RETURNS BOOLEAN
+LANGUAGE plpgsql
+SECURITY DEFINER
+AS $$
+DECLARE
+  v_user_id TEXT;
+  v_item_id TEXT;
+  v_price   INTEGER;
+  v_status  TEXT;
+BEGIN
+  SELECT user_id, item_id, price, status INTO v_user_id, v_item_id, v_price, v_status
+  FROM shop_purchases WHERE id = p_purchase_id FOR UPDATE;
+
+  IF v_user_id IS NULL OR v_status = 'refunded' THEN
+    RETURN FALSE;
+  END IF;
+
+  UPDATE shop_purchases SET status = 'refunded' WHERE id = p_purchase_id;
+
+  UPDATE bounty_users
+  SET gold = gold + v_price,
+      gear = array_remove(gear, v_item_id),
+      updated_at = NOW()
+  WHERE user_id = v_user_id;
+
+  RETURN TRUE;
+END;
+$$;

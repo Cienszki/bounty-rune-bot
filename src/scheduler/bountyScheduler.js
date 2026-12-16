@@ -258,7 +258,7 @@ export async function startScheduler(client) {
   isRunning = true;
 
   log('Bounty scheduler started.');
-  log(`Average spawns per week: ${avgPerWeek}, mean interval: ${(MEAN_INTERVAL_MS / 3_600_000).toFixed(1)}h`);
+  log(`Average spawns per week: ${getSetting('avg_per_week')}, mean interval: ${(meanIntervalMs() / 3_600_000).toFixed(1)}h`);
 
   try {
     const nextSpawnAt = await getNextSpawnAt();

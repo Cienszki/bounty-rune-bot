@@ -8,9 +8,10 @@ import {
 } from 'discord.js';
 import { join } from 'path';
 import { readFileSync } from 'fs';
-import { addGold, getUserGold, tryDeductGold, incrementStat } from '../db/queries.js';
+import { addGold, getUserGold, tryDeductGold, incrementStat, getGearForUsers } from '../db/queries.js';
 import { error } from '../utils/logger.js';
 import { getSetting } from '../utils/settings.js';
+import { gearBonusPts } from '../utils/shopCatalog.js';
 
 // ---------- Config ----------
 
@@ -168,6 +169,64 @@ function buildLobbyView(lobby) {
   return { content: '', embeds: [embed], components: [new ActionRowBuilder().addComponents(buttons)] };
 }
 
+// ---------- Lobby (shared by /roshan and the automatic scheduler) ----------
+
+/**
+ * Open a Roshan lobby on a channel.
+ * @param {string} channelId
+ * @param {(view: object) => Promise<import('discord.js').Message>} send - posts the
+ *   lobby message and resolves to it (interaction reply or channel.send)
+ * @returns {Promise<'opened'|'busy'>} 'busy' if the channel already has a lobby
+ * @throws if sending the message failed (the lobby is cleaned up first)
+ */
+export async function openRoshanLobby(channelId, send) {
+  if (channelsWithLobby.has(channelId)) return 'busy';
+
+  const timeoutMs = getSetting('roshan_lobby_timeout') * 60_000;
+  const id = `${Date.now().toString(36)}_${++lobbyCounter}`;
+  const lobby = {
+    id,
+    channelId,
+    players: [],
+    ready: new Set(),
+    message: null,
+    fighting: false,
+    timeout: null,
+    timeoutMs,
+    expiresAt: Date.now() + timeoutMs,
+  };
+  channelsWithLobby.add(lobby.channelId);
+  roshanLobbies.set(id, lobby);
+
+  try {
+    const view = buildLobbyView(lobby);
+    const attachment = buildRoshanAttachment();
+    if (attachment) view.files = [attachment];
+    lobby.message = await send(view);
+  } catch (err) {
+    error('Error sending Roshan lobby:', err.message);
+    releaseLobby(id);
+    throw err;
+  }
+
+  lobby.timeout = setTimeout(async () => {
+    if (lobby.fighting) return;
+    releaseLobby(id);
+    try {
+      await lobby.message.edit({
+        content: '⌛ Roshan uciekł — nikt nie zebrał drużyny.',
+        embeds: [],
+        attachments: [],
+        components: [],
+      });
+    } catch (e) {
+      error('Error editing expired Roshan message:', e.message);
+    }
+  }, timeoutMs);
+
+  return 'opened';
+}
+
 // ---------- Command ----------
 
 export default {
@@ -176,56 +235,22 @@ export default {
     .setDescription('Przywołaj Roshana i zbierz drużynę, żeby go pokonać!'),
 
   async execute(interaction) {
-    if (channelsWithLobby.has(interaction.channelId)) {
+    let result;
+    try {
+      result = await openRoshanLobby(interaction.channelId, async (view) => {
+        await interaction.reply(view);
+        return interaction.fetchReply();
+      });
+    } catch {
+      return; // already logged in openRoshanLobby
+    }
+
+    if (result === 'busy') {
       await interaction.reply({
         content: 'Na tym kanale Roshan już czeka na śmiałków!',
         ephemeral: true,
       });
-      return;
     }
-
-    const timeoutMs = getSetting('roshan_lobby_timeout') * 60_000;
-    const id = `${Date.now().toString(36)}_${++lobbyCounter}`;
-    const lobby = {
-      id,
-      channelId: interaction.channelId,
-      players: [],
-      ready: new Set(),
-      message: null,
-      fighting: false,
-      timeout: null,
-      timeoutMs,
-      expiresAt: Date.now() + timeoutMs,
-    };
-    channelsWithLobby.add(lobby.channelId);
-    roshanLobbies.set(id, lobby);
-
-    try {
-      const view = buildLobbyView(lobby);
-      const attachment = buildRoshanAttachment();
-      if (attachment) view.files = [attachment];
-      await interaction.reply(view);
-      lobby.message = await interaction.fetchReply();
-    } catch (err) {
-      error('Error sending Roshan lobby:', err.message);
-      releaseLobby(id);
-      return;
-    }
-
-    lobby.timeout = setTimeout(async () => {
-      if (lobby.fighting) return;
-      releaseLobby(id);
-      try {
-        await lobby.message.edit({
-          content: '⌛ Roshan uciekł — nikt nie zebrał drużyny.',
-          embeds: [],
-          attachments: [],
-          components: [],
-        });
-      } catch (e) {
-        error('Error editing expired Roshan message:', e.message);
-      }
-    }, timeoutMs);
   },
 };
 
@@ -398,6 +423,11 @@ async function runFight(lobby) {
   const n = players.length;
   const entry = getSetting('roshan_entry');
 
+  // Team gear bonus (hidden from players): average of each player's points, in
+  // percentage points. Read before charging, so a DB error here costs nobody gold.
+  const gear = await getGearForUsers(players);
+  const teamBonusPts = players.reduce((sum, id) => sum + gearBonusPts(gear.get(id)), 0) / n;
+
   // -- Entry fee: charged only now, never at join. Non-refundable once the fight happens. --
   const charged = [];
   try {
@@ -419,7 +449,7 @@ async function runFight(lobby) {
     throw err;
   }
 
-  const win = Math.random() < chanceFor(n);
+  const win = Math.random() < chanceFor(n) + teamBonusPts / 100;
 
   // After a win there's a chance that one random player dies (only on wins).
   let victim = null;
