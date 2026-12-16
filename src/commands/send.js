@@ -5,8 +5,8 @@ import { getSetting } from '../utils/settings.js';
 
 export default {
   data: new SlashCommandBuilder()
-    .setName('give')
-    .setDescription('Oddaj część swojego Golda innemu użytkownikowi')
+    .setName('send')
+    .setDescription('Wyślij część swojego Golda innemu użytkownikowi (pobierany jest podatek)')
     .addUserOption((option) =>
       option
         .setName('user')
@@ -18,7 +18,7 @@ export default {
         .setName('amount')
         .setDescription('Ilość Gold do przekazania')
         .setRequired(true)
-        .setMinValue(1)
+        .setMinValue(2)
     ),
 
   async execute(interaction) {
@@ -34,6 +34,19 @@ export default {
 
     if (target.bot) {
       await interaction.reply({ content: 'Nie możesz przekazać Golda botowi.', ephemeral: true });
+      return;
+    }
+
+    // Tax: at least 1 Gold whenever the rate is above 0; the recipient gets the rest
+    const taxPercent = getSetting('send_tax_percent');
+    const tax = taxPercent > 0 ? Math.max(1, Math.floor((amount * taxPercent) / 100)) : 0;
+    const received = amount - tax;
+
+    if (received < 1) {
+      await interaction.reply({
+        content: `Za mała kwota — po odliczeniu podatku (${taxPercent}%) odbiorca nie dostałby nic.`,
+        ephemeral: true,
+      });
       return;
     }
 
@@ -72,15 +85,19 @@ export default {
         return;
       }
 
-      const newBalance = await addGold(target.id, amount);
+      await addGold(target.id, received);
 
-      log(`Give: ${giver.id} -> ${target.id}, amount=${amount}`);
+      log(`Send: ${giver.id} -> ${target.id}, amount=${amount}, tax=${tax}, received=${received}`);
+
+      const taxLine = tax > 0
+        ? `\n💸 Podatek ${taxPercent}%: **${tax} Golda**. Odbiorca otrzymał **${received} Golda**.`
+        : '';
 
       await interaction.editReply({
-        content: `<@${giver.id}> przekazał **${amount} Golda** użytkownikowi <@${target.id}>! 🤝`,
+        content: `<@${giver.id}> przekazał **${amount} Golda** użytkownikowi <@${target.id}>! 🤝${taxLine}`,
       });
     } catch (err) {
-      error('Error executing /give:', err.message);
+      error('Error executing /send:', err.message);
       // Nothing was transferred, so don't burn the user's weekly slot
       if (claimed && !deducted) await releaseGiveClaim(giver.id).catch(() => {});
       await fail(`❌ Wystąpił błąd podczas przekazywania Golda: ${err.message}`);

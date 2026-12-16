@@ -27,7 +27,11 @@ export const SETTINGS = {
   },
   give_cooldown_days: {
     env: 'BOUNTY_GIVE_COOLDOWN_DAYS', def: 7, min: 0, max: 365, int: true, scale: 1,
-    label: 'Limit /give: 1 przekazanie Golda na X dni (0 = bez limitu)', unit: 'dni',
+    label: 'Limit /send: 1 przekazanie Golda na X dni (0 = bez limitu)', unit: 'dni',
+  },
+  send_tax_percent: {
+    env: 'BOUNTY_SEND_TAX_PERCENT', def: 10, min: 0, max: 100, int: true, scale: 1,
+    label: 'Podatek od przelewu /send (min. 1 Gold, gdy > 0)', unit: '%',
   },
   roshan_entry: {
     env: 'BOUNTY_ROSHAN_ENTRY', def: 50, min: 1, max: 100000, int: true, scale: 1,

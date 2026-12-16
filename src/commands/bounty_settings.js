@@ -8,6 +8,7 @@ const BOUNTY_ROWS = [
   ['claim_timeout', 'bounty_claim_timeout'],
   ['duel_stake', 'bounty_duel_stake'],
   ['give_cooldown_days', 'give_cooldown_days'],
+  ['send_tax_percent', 'send_tax_percent'],
 ];
 
 const ROSHAN_ROWS = [
