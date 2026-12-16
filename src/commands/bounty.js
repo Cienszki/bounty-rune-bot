@@ -1,5 +1,6 @@
 import { SlashCommandBuilder, EmbedBuilder } from 'discord.js';
 import { getUserStats } from '../db/queries.js';
+import { GEAR, gearBonusPts } from '../utils/shopCatalog.js';
 
 export default {
   data: new SlashCommandBuilder()
@@ -35,7 +36,13 @@ export default {
           `🏅 Zebrane runy: **${stats.bounties_collected}**`,
           `👹 Zabite Roshany: **${stats.roshans_killed}**`,
         ].join('\n')
-      );
+      )
+      .addFields({
+        name: '⚔️ Uzbrojenie',
+        value:
+          GEAR.map((g) => `${stats.gear.includes(g.id) ? '✅' : '❌'} ${g.emoji} ${g.name}`).join('\n') +
+          `\n\nBonus do Roshana: **+${gearBonusPts(stats.gear)} pkt**`,
+      });
 
     await interaction.editReply({ embeds: [embed] });
   },
