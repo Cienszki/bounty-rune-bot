@@ -217,7 +217,8 @@ export async function shopRefund(purchaseId) {
 }
 
 /**
- * The user's not-yet-removed grant of this role (latest expiry first), or null.
+ * The user's still-running grant of this role (not expired, not removed;
+ * latest expiry first), or null.
  * @param {string} userId
  * @param {string} roleId
  * @returns {Promise<{id: number, user_id: string, item_id: string, role_id: string, expires_at: string}|null>}
@@ -229,6 +230,7 @@ export async function getActiveRoleGrant(userId, roleId) {
     .eq('user_id', userId)
     .eq('role_id', roleId)
     .is('removed_at', null)
+    .gt('expires_at', new Date().toISOString())
     .order('expires_at', { ascending: false })
     .limit(1)
     .maybeSingle();

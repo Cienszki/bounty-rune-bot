@@ -1,6 +1,7 @@
 import { Events } from 'discord.js';
 import { log, error } from '../utils/logger.js';
 import { startScheduler } from '../scheduler/bountyScheduler.js';
+import { startRoleExpiry } from '../scheduler/roleExpiry.js';
 import { acquireInstanceLock } from '../db/queries.js';
 import { startHeartbeat } from '../utils/heartbeat.js';
 
@@ -44,6 +45,7 @@ export default {
     if (!schedulerStarted) {
       schedulerStarted = true;
       startScheduler(client);
+      startRoleExpiry(client);
     }
   },
 };
