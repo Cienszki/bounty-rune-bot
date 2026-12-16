@@ -8,9 +8,10 @@ import {
 } from 'discord.js';
 import { join } from 'path';
 import { readFileSync } from 'fs';
-import { addGold, getUserGold, tryDeductGold, incrementStat } from '../db/queries.js';
+import { addGold, getUserGold, tryDeductGold, incrementStat, getGearForUsers } from '../db/queries.js';
 import { error } from '../utils/logger.js';
 import { getSetting } from '../utils/settings.js';
+import { gearBonusPts } from '../utils/shopCatalog.js';
 
 // ---------- Config ----------
 
@@ -398,6 +399,11 @@ async function runFight(lobby) {
   const n = players.length;
   const entry = getSetting('roshan_entry');
 
+  // Team gear bonus (hidden from players): average of each player's points, in
+  // percentage points. Read before charging, so a DB error here costs nobody gold.
+  const gear = await getGearForUsers(players);
+  const teamBonusPts = players.reduce((sum, id) => sum + gearBonusPts(gear.get(id)), 0) / n;
+
   // -- Entry fee: charged only now, never at join. Non-refundable once the fight happens. --
   const charged = [];
   try {
@@ -419,7 +425,7 @@ async function runFight(lobby) {
     throw err;
   }
 
-  const win = Math.random() < chanceFor(n);
+  const win = Math.random() < chanceFor(n) + teamBonusPts / 100;
 
   // After a win there's a chance that one random player dies (only on wins).
   let victim = null;
