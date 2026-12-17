@@ -1,5 +1,5 @@
 /**
- * Shop catalog for /nagrody and /kup.
+ * Shop catalog for /sklep and /kup.
  *
  * Entry: { id, name, price, limit, type, ... }
  *   id     – stable key stored in shop_purchases.item_id (never rename once live)

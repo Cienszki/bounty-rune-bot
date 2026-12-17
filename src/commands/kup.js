@@ -110,7 +110,7 @@ async function deliverRole(interaction, item, roleId, purchaseId, fail) {
 export default {
   data: new SlashCommandBuilder()
     .setName('kup')
-    .setDescription('Kup nagrodę lub uzbrojenie za Gold (lista: /nagrody)')
+    .setDescription('Kup nagrodę lub uzbrojenie za Gold (lista: /sklep)')
     .addStringOption((option) =>
       option
         .setName('nagroda')
@@ -125,7 +125,7 @@ export default {
 
     // Validation (private, nothing charged yet)
     if (!item) {
-      await interaction.reply({ content: 'Nie ma takiej nagrody. Sprawdź `/nagrody`.', ephemeral: true });
+      await interaction.reply({ content: 'Nie ma takiej nagrody. Sprawdź `/sklep`.', ephemeral: true });
       return;
     }
 
