@@ -7,7 +7,7 @@ Discord bot that randomly spawns "Bounty Rune" messages into selected text chann
 - **Randomized spawn schedule** — uses a Poisson/exponential-interval model so spawns happen at random times, averaging ~1 per week (configurable). The schedule is persisted in Supabase and resumes across restarts.
 - **Claim button** — first click wins the gold; the button is disabled instantly and the message is deleted so only one claim succeeds.
 - **Persistent Gold** — balances stored in Supabase with atomic increments to prevent race conditions.
-- **Shop** — `/nagrody` lists rewards, `/kup` buys them: timed Discord roles (granted and removed automatically), manual rewards handed out by an admin (yearly stock limits), and gear that raises the Roshan win chance.
+- **Shop** — `/sklep` lists rewards, `/kup` buys them: timed Discord roles (granted and removed automatically), manual rewards handed out by an admin (yearly stock limits), and gear that raises the Roshan win chance.
 - **Automatic Roshan** — besides manual `/roshan`, a Roshan lobby spawns by itself twice a month.
 - **Slash commands** — check balance, view leaderboard, admin commands for Gold management.
 - **Duplicate instance protection** — an instance lock in the database prevents a second bot process from starting a duplicate scheduler.
@@ -53,7 +53,8 @@ cp .env.example .env
 | `BOUNTY_SEND_TAX_PERCENT` | Optional: /send tax in percent (0–100, default: 10). At least 1 Gold when above 0; the recipient gets the amount minus the tax |
 | `ROSHAN_CHANNEL_IDS` | Optional: comma-separated channel IDs for the automatic Roshan; if empty, `BOUNTY_CHANNEL_IDS` is used |
 | `SHOP_ROLE_7D_ID` / `SHOP_ROLE_LEGENDARY_ID` / `SHOP_ROLE_PREMIUM_ID` | Discord role IDs for the timed role rewards in `/kup` (7 / 30 / 30 days). A role reward can't be bought until its ID is set |
-| `SHOP_ADMIN_USER_ID` | User ID of the admin who hands out manual rewards (mentioned in `/nagrody` and `/kup`; shows "@sato" if empty) |
+| `SHOP_ADMIN_USER_ID` | User ID of the admin who hands out manual rewards (mentioned in `/kup`; shows "@sato" if empty) |
+| `SHOP_ADMIN_ROLE_ID` | ID of the admin role mentioned in `/sklep` ("zgłaszając się do …"); if empty, `SHOP_ADMIN_USER_ID` is used |
 | `BOUNTY_DUEL_STAKE` | Optional: base gold stake per player in /duel (default: 50); the real stake is rolled after acceptance (x1/x2/x4/x6 or VA BANK) |
 | `BOUNTY_ROSHAN_ENTRY` | Optional: entry fee per player in /roshan (default: 50). Paid when the fight starts, never refunded; a lost fight costs only this fee |
 | `BOUNTY_ROSHAN_GOLD` | Optional: gold prize pool in /roshan, split among the party (default: 660). The per-player share is rounded up (pool / party size), so with a pool that doesn't divide evenly the total payout can slightly exceed the pool. |
@@ -112,7 +113,7 @@ npm run dev      # Development (with nodemon auto-restart)
 | Command | Description |
 |---|---|
 | `/bounty [user]` | Publiczny profil gracza: Gold, zebrane Bounty, zabite Roshany oraz uzbrojenie (✅/❌ dla 5 elementów i bonus do Roshana) |
-| `/nagrody` | Lista nagród i uzbrojenia ze sklepu z cenami |
+| `/sklep` | Sklep: lista nagród i uzbrojenia z cenami (miniatura z `assets/sklep.png`, jeśli plik istnieje) |
 | `/kup <nagroda>` | Kup nagrodę lub element uzbrojenia. Gold pobierany od razu. Role nadawane automatycznie na czas trwania (ponowny zakup przedłuża), pozostałe nagrody wydaje admin |
 | `/bountyrank` | Top 10 leaderboard |
 | `/resetglobal` | (Admin) Reset all users' Gold to 0 |
@@ -139,7 +140,7 @@ npm run dev      # Development (with nodemon auto-restart)
 
 ## Sklep i uzbrojenie
 
-Katalog jest w `src/utils/shopCatalog.js` (nowa rola Discorda = nowy wpis `type: 'role'` z własną zmienną env).
+Katalog jest w `src/utils/shopCatalog.js` (nowa rola Discorda = nowy wpis `type: 'role'` z własną zmienną env). Obrazek w rogu `/sklep` to `assets/sklep.png` (opcjonalny: bez pliku embed wyświetla się bez miniatury).
 
 - **Role** (`Rola na 7 dni`, `Rola legendarna na 30 dni`, `Rola premium subskrybenta na 30 dni`): bot nadaje rolę od razu i zapisuje termin w `role_grants`. Co 5 minut zdejmuje wygasłe role. Jeśli nadanie roli się nie uda, Gold wraca do gracza. Bot potrzebuje uprawnienia **Manage Roles**, a jego rola musi być wyżej niż role ze sklepu.
 - **Nagrody wydawane ręcznie** (shoutout, item, coaching, emoji, sticker, zniżka, pizza, karta Steam): zakup ma status `pending`, gracz dostaje numer zakupu, a na `ADMIN_LOG_CHANNEL_ID` trafia wpis do realizacji. Limity sztuk liczą się na rok kalendarzowy, łącznie dla wszystkich graczy (zwroty się nie liczą).
@@ -178,7 +179,7 @@ Oprócz ręcznego `/roshan` bot sam otwiera lobby Roshana dwa razy w miesiącu: 
 │   ├── utils/
 │   │   ├── bountyEmbed.js      # Embed + button builder
 │   │   ├── heartbeat.js        # Instance lock heartbeat loop
-│   │   ├── shopCatalog.js      # Shop rewards and gear (/nagrody, /kup)
+│   │   ├── shopCatalog.js      # Shop rewards and gear (/sklep, /kup)
 │   │   ├── adminLog.js         # Posts to ADMIN_LOG_CHANNEL_ID
 │   │   └── logger.js           # Simple logger with timestamps
 │   ├── deployCommands.js       # Slash command registration script

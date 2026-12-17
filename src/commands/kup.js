@@ -8,6 +8,7 @@ import {
 } from '../db/queries.js';
 import { log, error } from '../utils/logger.js';
 import { sendAdminLog } from '../utils/adminLog.js';
+import { zlotoAmount } from '../utils/currency.js';
 import {
   REWARDS,
   GEAR,
@@ -21,12 +22,12 @@ const DAY_MS = 86_400_000;
 
 // Discord allows max 25 choices; REWARDS + GEAR must stay within that.
 const CHOICES = [
-  ...REWARDS.map((r) => ({ name: `${r.name} — ${r.price} Golda`, value: r.id })),
-  ...GEAR.map((g) => ({ name: `Uzbrojenie: ${g.name} — ${g.price} Golda`, value: g.id })),
+  ...REWARDS.map((r) => ({ name: `${r.name} — ${zlotoAmount(r.price)}`, value: r.id })),
+  ...GEAR.map((g) => ({ name: `Uzbrojenie: ${g.name} — ${zlotoAmount(g.price)}`, value: g.id })),
 ];
 
 const FAIL_MESSAGES = {
-  no_funds: 'Nie masz tyle golda.',
+  no_funds: 'Nie masz tyle Złota.',
   limit_reached: 'Ta nagroda jest wyprzedana na ten rok.',
   already_owned: 'Masz już ten element.',
 };
@@ -49,7 +50,7 @@ async function refund(client, purchaseId, userId, item) {
     error(`Shop CRITICAL: refund of purchase #${purchaseId} failed:`, err.message);
     await sendAdminLog(
       client,
-      `⚠️ Nie udało się zwrócić Golda za zakup **#${purchaseId}** (<@${userId}>, ${item.name}, ${item.price} Golda). Zrób to ręcznie.`
+      `⚠️ Nie udało się zwrócić Złota za zakup **#${purchaseId}** (<@${userId}>, ${item.name}, ${zlotoAmount(item.price)}). Zrób to ręcznie.`
     );
     return false;
   }
@@ -57,8 +58,8 @@ async function refund(client, purchaseId, userId, item) {
 
 function refundedText(refunded, purchaseId) {
   return refunded
-    ? 'Gold został zwrócony.'
-    : `Zwrot Golda się nie udał, zgłoś się do admina ${shopAdminMention()} (zakup #${purchaseId}).`;
+    ? 'Złoto zostało zwrócone.'
+    : `Zwrot Złota się nie udał, zgłoś się do admina ${shopAdminMention()} (zakup #${purchaseId}).`;
 }
 
 /**
@@ -110,7 +111,7 @@ async function deliverRole(interaction, item, roleId, purchaseId, fail) {
 export default {
   data: new SlashCommandBuilder()
     .setName('kup')
-    .setDescription('Kup nagrodę lub uzbrojenie za Gold (lista: /nagrody)')
+    .setDescription('Kup nagrodę lub uzbrojenie za Złoto (lista: /sklep)')
     .addStringOption((option) =>
       option
         .setName('nagroda')
@@ -125,7 +126,7 @@ export default {
 
     // Validation (private, nothing charged yet)
     if (!item) {
-      await interaction.reply({ content: 'Nie ma takiej nagrody. Sprawdź `/nagrody`.', ephemeral: true });
+      await interaction.reply({ content: 'Nie ma takiej nagrody. Sprawdź `/sklep`.', ephemeral: true });
       return;
     }
 
@@ -192,12 +193,12 @@ export default {
         extra = `📩 Zgłoś się do admina ${shopAdminMention()} po odbiór. Numer zakupu: **#${purchaseId}**.`;
         await sendAdminLog(
           interaction.client,
-          `🛒 Zakup do realizacji **#${purchaseId}**: <@${userId}> kupił **${item.name}** za ${item.price} Golda.`
+          `🛒 Zakup do realizacji **#${purchaseId}**: <@${userId}> kupił **${item.name}** za ${zlotoAmount(item.price)}.`
         );
       }
 
       await interaction.editReply({
-        content: `🛒 <@${userId}> kupił **${item.name}** za ${item.price} Golda.\n${extra}`,
+        content: `🛒 <@${userId}> kupił **${item.name}** za ${zlotoAmount(item.price)}.\n${extra}`,
         allowedMentions: { parse: ['users'] }, // never ping the shop role
       });
     } finally {
