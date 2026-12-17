@@ -99,7 +99,18 @@ export default {
   async execute(interaction) {
     // --- Slash commands ---
     if (interaction.isChatInputCommand()) {
-      const { default: command } = await import(`../commands/${interaction.commandName}.js`);
+      // A command can still be registered on Discord after its file was renamed
+      // or removed (until `npm run deploy`); don't let that crash the bot.
+      let command;
+      try {
+        ({ default: command } = await import(`../commands/${interaction.commandName}.js`));
+      } catch (err) {
+        error(`Could not load command /${interaction.commandName}:`, err.message);
+        await interaction
+          .reply({ content: 'Ta komenda jest nieaktualna, spróbuj za chwilę.', ephemeral: true })
+          .catch(() => {});
+        return;
+      }
       if (command) {
         try {
           await command.execute(interaction);
