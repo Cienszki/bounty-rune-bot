@@ -3,6 +3,7 @@ import { log, error } from '../utils/logger.js';
 import { startScheduler } from '../scheduler/bountyScheduler.js';
 import { startRoleExpiry } from '../scheduler/roleExpiry.js';
 import { startRoshanScheduler } from '../scheduler/roshanScheduler.js';
+import { startInviteTracker } from '../utils/inviteTracker.js';
 import { acquireInstanceLock } from '../db/queries.js';
 import { startHeartbeat } from '../utils/heartbeat.js';
 
@@ -48,6 +49,7 @@ export default {
       startScheduler(client);
       startRoleExpiry(client);
       startRoshanScheduler(client);
+      startInviteTracker(client);
     }
   },
 };
