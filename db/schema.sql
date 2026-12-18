@@ -343,3 +343,72 @@ BEGIN
   RETURN TRUE;
 END;
 $$;
+
+-- ============================================================
+-- Invite rewards (migration: safe to re-run)
+-- One row per invited person, ever (rejoining never adds a second one).
+-- status: 'pending' (waiting for the stay period / weekly cap),
+--         'paid', 'skipped' (reason says why; visible to admins only)
+-- ============================================================
+CREATE TABLE IF NOT EXISTS invite_rewards (
+  invitee_id  TEXT PRIMARY KEY,
+  inviter_id  TEXT NOT NULL,
+  invite_code TEXT,
+  joined_at   TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  status      TEXT NOT NULL DEFAULT 'pending',
+  reason      TEXT,
+  amount      INTEGER,
+  paid_at     TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS invite_rewards_inviter_idx ON invite_rewards (inviter_id, status, paid_at);
+CREATE INDEX IF NOT EXISTS invite_rewards_due_idx ON invite_rewards (joined_at) WHERE status = 'pending';
+
+-- Pay one pending invite reward. Returns 'paid' | 'cap_reached' | 'not_pending'.
+-- The advisory lock on the inviter serialises payouts, so the weekly cap
+-- (paid rows in the last 7 days) can't be exceeded by concurrent calls.
+-- On 'cap_reached' the row stays pending and is retried later.
+CREATE OR REPLACE FUNCTION pay_invite_reward(p_invitee TEXT, p_amount INTEGER, p_weekly_cap INTEGER)
+RETURNS TEXT
+LANGUAGE plpgsql
+SECURITY DEFINER
+AS $$
+DECLARE
+  v_inviter TEXT;
+  v_status  TEXT;
+  v_paid    INTEGER;
+BEGIN
+  SELECT inviter_id INTO v_inviter FROM invite_rewards WHERE invitee_id = p_invitee;
+  IF v_inviter IS NULL THEN
+    RETURN 'not_pending';
+  END IF;
+
+  PERFORM pg_advisory_xact_lock(hashtext('invite_reward:' || v_inviter));
+
+  SELECT status INTO v_status FROM invite_rewards WHERE invitee_id = p_invitee FOR UPDATE;
+  IF v_status IS DISTINCT FROM 'pending' THEN
+    RETURN 'not_pending';
+  END IF;
+
+  SELECT COUNT(*) INTO v_paid
+  FROM invite_rewards
+  WHERE inviter_id = v_inviter
+    AND status = 'paid'
+    AND paid_at > NOW() - INTERVAL '7 days';
+
+  IF v_paid >= p_weekly_cap THEN
+    RETURN 'cap_reached';
+  END IF;
+
+  INSERT INTO bounty_users (user_id, gold, updated_at)
+  VALUES (v_inviter, GREATEST(p_amount, 0), NOW())
+  ON CONFLICT (user_id) DO UPDATE SET
+    gold = GREATEST(bounty_users.gold + p_amount, 0),
+    updated_at = NOW();
+
+  UPDATE invite_rewards
+  SET status = 'paid', amount = p_amount, paid_at = NOW()
+  WHERE invitee_id = p_invitee;
+
+  RETURN 'paid';
+END;
+$$;

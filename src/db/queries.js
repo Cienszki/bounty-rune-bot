@@ -283,6 +283,121 @@ export async function markRoleGrantRemoved(id) {
 }
 
 // ============================================================
+// Invite rewards – invite_rewards table
+// ============================================================
+
+/**
+ * Record who invited a new member. Never overwrites an existing row
+ * (one reward per invited person, ever).
+ * @param {{inviteeId: string, inviterId: string, inviteCode: string|null,
+ *          status: 'pending'|'skipped', reason: string|null}} row
+ * @returns {Promise<boolean>} true if a new row was inserted
+ */
+export async function createInviteReward({ inviteeId, inviterId, inviteCode, status, reason }) {
+  const { data, error } = await supabase
+    .from('invite_rewards')
+    .upsert(
+      { invitee_id: inviteeId, inviter_id: inviterId, invite_code: inviteCode, status, reason },
+      { onConflict: 'invitee_id', ignoreDuplicates: true }
+    )
+    .select('invitee_id');
+
+  if (error) throw error;
+  return (data ?? []).length > 0;
+}
+
+/**
+ * Pending rewards whose invitee joined at least `delayDays` ago, oldest first.
+ * @param {number} delayDays
+ * @param {number} limit
+ * @param {number} [offset=0]
+ * @returns {Promise<Array<{invitee_id: string, inviter_id: string, joined_at: string}>>}
+ */
+export async function getDueInviteRewards(delayDays, limit, offset = 0) {
+  const cutoff = new Date(Date.now() - delayDays * 86_400_000).toISOString();
+  const { data, error } = await supabase
+    .from('invite_rewards')
+    .select('invitee_id, inviter_id, joined_at')
+    .eq('status', 'pending')
+    .lte('joined_at', cutoff)
+    .order('joined_at', { ascending: true })
+    .range(offset, offset + limit - 1);
+
+  if (error) throw error;
+  return data ?? [];
+}
+
+/**
+ * Atomically pay one pending reward (see pay_invite_reward in db/schema.sql).
+ * @returns {Promise<'paid'|'cap_reached'|'not_pending'>}
+ */
+export async function payInviteReward(inviteeId, amount, weeklyCap) {
+  const { data, error } = await supabase.rpc('pay_invite_reward', {
+    p_invitee: inviteeId,
+    p_amount: amount,
+    p_weekly_cap: weeklyCap,
+  });
+
+  if (error) throw error;
+  return data;
+}
+
+/**
+ * Mark a still-pending reward as skipped.
+ * @param {string} inviteeId
+ * @param {string} reason
+ */
+export async function markInviteRewardSkipped(inviteeId, reason) {
+  const { error } = await supabase
+    .from('invite_rewards')
+    .update({ status: 'skipped', reason })
+    .eq('invitee_id', inviteeId)
+    .eq('status', 'pending');
+
+  if (error) throw error;
+}
+
+/**
+ * Invite stats for one inviter. Skipped rows are never counted.
+ * @param {string} inviterId
+ * @returns {Promise<{pendingCount: number, oldestPendingJoinedAt: Date|null,
+ *                    paidLast7Days: number, totalPaid: number}>}
+ */
+export async function getInviteStats(inviterId) {
+  const weekAgo = new Date(Date.now() - 7 * 86_400_000).toISOString();
+
+  const [pending, paidWeek, paidAll] = await Promise.all([
+    supabase
+      .from('invite_rewards')
+      .select('joined_at', { count: 'exact' })
+      .eq('inviter_id', inviterId)
+      .eq('status', 'pending')
+      .order('joined_at', { ascending: true })
+      .limit(1),
+    supabase
+      .from('invite_rewards')
+      .select('invitee_id', { count: 'exact', head: true })
+      .eq('inviter_id', inviterId)
+      .eq('status', 'paid')
+      .gt('paid_at', weekAgo),
+    supabase
+      .from('invite_rewards')
+      .select('amount')
+      .eq('inviter_id', inviterId)
+      .eq('status', 'paid'),
+  ]);
+
+  for (const res of [pending, paidWeek, paidAll]) if (res.error) throw res.error;
+
+  return {
+    pendingCount: pending.count ?? 0,
+    oldestPendingJoinedAt: pending.data?.[0] ? new Date(pending.data[0].joined_at) : null,
+    paidLast7Days: paidWeek.count ?? 0,
+    totalPaid: (paidAll.data ?? []).reduce((sum, row) => sum + (row.amount ?? 0), 0),
+  };
+}
+
+// ============================================================
 // Runtime settings – bot_settings table
 // ============================================================
 
