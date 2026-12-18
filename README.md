@@ -9,6 +9,7 @@ Discord bot that randomly spawns "Bounty Rune" messages into selected text chann
 - **Persistent Gold** — balances stored in Supabase with atomic increments to prevent race conditions.
 - **Shop** — `/sklep` lists rewards, `/kup` buys them: timed Discord roles (granted and removed automatically), manual rewards handed out by an admin (yearly stock limits), and gear that raises the Roshan win chance.
 - **Automatic Roshan** — besides manual `/roshan`, a Roshan lobby spawns by itself twice a month.
+- **Invite rewards** — the bot works out who invited each new member (any invite link, credited to its creator) and pays the inviter Złoto after the new member has stayed for a while. Players check their stats with `/zaproszenia`.
 - **Slash commands** — check balance, view leaderboard, admin commands for Gold management.
 - **Duplicate instance protection** — an instance lock in the database prevents a second bot process from starting a duplicate scheduler.
 - **Graceful shutdown** — SIGINT/SIGTERM stop the scheduler, release the lock, and clean up.
@@ -55,6 +56,11 @@ cp .env.example .env
 | `SHOP_ROLE_7D_ID` / `SHOP_ROLE_LEGENDARY_ID` / `SHOP_ROLE_PREMIUM_ID` | Discord role IDs for the timed role rewards in `/kup` (7 / 30 / 30 days). A role reward can't be bought until its ID is set |
 | `SHOP_ADMIN_USER_ID` | User ID of the admin who hands out manual rewards (mentioned in `/kup`; shows "@sato" if empty) |
 | `SHOP_ADMIN_ROLE_ID` | ID of the admin role mentioned in `/sklep` ("zgłaszając się do …"); if empty, `SHOP_ADMIN_USER_ID` is used |
+| `INVITE_EXCLUDED_AUTHOR_IDS` | Comma-separated user IDs (admins, bots) whose invites never earn a reward |
+| `BOUNTY_INVITE_REWARD` | Optional: Złoto per rewarded invite (default: 10, 0 disables invite rewards) |
+| `BOUNTY_INVITE_DELAY_DAYS` | Optional: days the invited person must stay before the payout (default: 7) |
+| `BOUNTY_INVITE_WEEKLY_CAP` | Optional: max rewarded invites per inviter in any 7 days (default: 20); the rest wait for the next free slot |
+| `BOUNTY_INVITE_MIN_ACCOUNT_AGE` | Optional: admin-only rule, see [Ustawienia zmieniane z Discorda](#ustawienia-zmieniane-z-discorda) |
 | `BOUNTY_DUEL_STAKE` | Optional: base gold stake per player in /duel (default: 50); the real stake is rolled after acceptance (x1/x2/x4/x6 or VA BANK) |
 | `BOUNTY_ROSHAN_ENTRY` | Optional: entry fee per player in /roshan (default: 50). Paid when the fight starts, never refunded; a lost fight costs only this fee |
 | `BOUNTY_ROSHAN_GOLD` | Optional: gold prize pool in /roshan, split among the party (default: 660). The per-player share is rounded up (pool / party size), so with a pool that doesn't divide evenly the total payout can slightly exceed the pool. |
@@ -74,6 +80,7 @@ Run the SQL in `db/schema.sql` in your Supabase SQL editor. This creates all req
 | `shop_purchases` | Every `/kup` purchase (`delivered`, `pending` for manual rewards, `refunded`) |
 | `role_grants` | Timed shop roles and when they expire |
 | `roshan_schedule` | Persisted next automatic Roshan spawn (singleton row) |
+| `invite_rewards` | One row per invited person: inviter, invite code, `pending` / `paid` / `skipped` (+ reason) |
 
 `bounty_users.gear` holds the gear pieces each player owns.
 
@@ -84,6 +91,7 @@ Run the SQL in `db/schema.sql` in your Supabase SQL editor. This creates all req
 | `try_acquire_lock` | Atomic instance lock acquire with stale-threshold check |
 | `shop_purchase` | Atomic purchase: yearly stock limit, gear ownership, gold deduction and purchase row in one transaction |
 | `shop_refund` | Return the gold for a purchase, mark it `refunded`, remove the gear piece |
+| `pay_invite_reward` | Atomic invite payout: checks the row is pending and the inviter's weekly cap, credits the Złoto |
 
 The file is safe to re-run: new parts are added with `IF NOT EXISTS` / `CREATE OR REPLACE`.
 
@@ -136,6 +144,10 @@ npm run dev      # Development (with nodemon auto-restart)
 | `/roshan_5_winchance`, `/roshan_4_winchance`, `/roshan_3_winchance [value]` | (Admin) Szansa na pokonanie Roshana w % dla 5/4/3 graczy |
 | `/roshan_death_chance [value]` | (Admin) Szansa w % (domyślnie 5, 0 wyłącza), że po wygranej walce jeden losowy gracz poległ i nie dostaje nagrody — pulę dzielą ocaleni |
 | `/roshan_lobby_timeout [value]` | (Admin) Po ilu minutach wygasa niezapełnione lobby Roshana |
+| `/zaproszenia` | Twoje zaproszenia (widoczne tylko dla ciebie): ile osób czeka na wypłatę i kiedy najbliższa, wypłaty w ostatnich 7 dniach względem limitu, łącznie zarobione Złoto |
+| `/invite_reward [value]` | (Admin) Nagroda za zaproszenie w Złocie (domyślnie 10, 0 wyłącza nagrody) |
+| `/invite_delay_days [value]` | (Admin) Po ilu dniach pobytu zaproszonej osoby wypłacić nagrodę (domyślnie 7) |
+| `/invite_weekly_cap [value]` | (Admin) Limit nagradzanych zaproszeń na osobę na 7 dni (domyślnie 20) |
 | `/roshan` | Przywołaj Roshana: zbierz 3–5 graczy, walka z ukrytą szansą na wygraną (nagroda/kara: BOUNTY_ROSHAN_GOLD dzielone na drużynę, udział na osobę zaokrąglany w górę — przy puli niepodzielnej równo suma wypłat może lekko przekroczyć pulę) |
 
 ## Sklep i uzbrojenie
@@ -149,6 +161,17 @@ Katalog jest w `src/utils/shopCatalog.js` (nowa rola Discorda = nowy wpis `type:
 ## Automatyczny Roshan
 
 Oprócz ręcznego `/roshan` bot sam otwiera lobby Roshana dwa razy w miesiącu: raz w dniach 1–14 i raz od 15. do końca miesiąca, w losowym dniu o losowej godzinie między 12:00 a 22:00 (Europe/Warsaw). Kanał jest losowany z `ROSHAN_CHANNEL_IDS` (lub `BOUNTY_CHANNEL_IDS`). Termin jest zapisany w `roshan_schedule`, więc restart go nie zmienia. Jeśli bot był wyłączony i termin minął ponad 12 godzin temu, zostaje pominięty. Jeśli na kanale trwa już lobby, spawn jest pomijany. Problemy trafiają na `ADMIN_LOG_CHANNEL_ID`. Działa tylko w instancji, która ma lock (tak jak scheduler Bounty).
+
+## Nagrody za zaproszenia
+
+Gracz zaprasza znajomych dowolnym linkiem zaproszenia (także zwykłym, tymczasowym). Gdy ktoś dołącza, bot porównuje liczniki użyć zaproszeń sprzed i po dołączeniu i przypisuje nową osobę twórcy linku. Link jednorazowy znika po użyciu, więc bot pamięta przez 15 s zaproszenia usunięte przez Discorda i też je dopasowuje. Dołączenia są obsługiwane po kolei. Jeśli nie da się jednoznacznie ustalić zapraszającego (vanity URL, brak uprawnień, kilka dołączeń naraz), na `ADMIN_LOG_CHANNEL_ID` trafia „Nie udało się ustalić, kto zaprosił …” i nagrody nie ma.
+
+- Nagroda (`/invite_reward`) jest wypłacana po `/invite_delay_days` dniach pobytu zaproszonej osoby; co 30 minut bot sprawdza zaległe wypłaty.
+- Jedna nagroda za każdą zaproszoną osobę, na zawsze: ponowne dołączenie tej samej osoby nic nie daje.
+- Limit `/invite_weekly_cap` na zapraszającego w każdych 7 dniach; nadwyżka czeka i jest wypłacana, gdy limit się zwolni.
+- Bez nagrody (status `skipped`, widoczny tylko dla adminów w logu i w tabeli): zapraszający z `INVITE_EXCLUDED_AUTHOR_IDS`, zaproszenie samego siebie, zapraszający bot, osoba lub zapraszający, którzy opuścili serwer przed wypłatą, oraz reguły tylko dla adminów (patrz [Ustawienia zmieniane z Discorda](#ustawienia-zmieniane-z-discorda)).
+- Wymagania: uprawnienie bota **Manage Guild** (odczyt zaproszeń) i intent `GuildInvites` (włączony w kodzie, nie jest uprzywilejowany). Bez uprawnienia bot działa dalej i raz wysyła ostrzeżenie na kanał admina.
+- Śledzenie i wypłaty działają tylko w instancji, która ma lock (tak jak schedulery).
 
 ## Reliability
 
@@ -175,12 +198,14 @@ Oprócz ręcznego `/roshan` bot sam otwiera lobby Roshana dwa razy w miesiącu: 
 │   ├── scheduler/
 │   │   ├── bountyScheduler.js  # Randomized bounty rune spawn scheduler
 │   │   ├── roshanScheduler.js  # Automatic Roshan, twice a month
-│   │   └── roleExpiry.js       # Removes expired shop roles every 5 min
+│   │   ├── roleExpiry.js       # Removes expired shop roles every 5 min
+│   │   └── inviteRewards.js    # Pays due invite rewards every 30 min
 │   ├── utils/
 │   │   ├── bountyEmbed.js      # Embed + button builder
 │   │   ├── heartbeat.js        # Instance lock heartbeat loop
 │   │   ├── shopCatalog.js      # Shop rewards and gear (/sklep, /kup)
 │   │   ├── adminLog.js         # Posts to ADMIN_LOG_CHANNEL_ID
+│   │   ├── inviteTracker.js    # Works out who invited each new member
 │   │   └── logger.js           # Simple logger with timestamps
 │   ├── deployCommands.js       # Slash command registration script
 │   └── index.js                # Bot entry point + graceful shutdown
@@ -197,3 +222,7 @@ MIT
 ## Ustawienia zmieniane z Discorda
 
 Wartości powyższych komend są zapisywane w tabeli `bot_settings` (Supabase) i działają od razu, bez restartu. Kolejność: wartość ustawiona z Discorda > `.env` > domyślna. Wymaga uruchomienia sekcji `bot_settings` z `db/schema.sql`.
+
+### Ukryta reguła zaproszeń (tylko dla adminów)
+
+`/invite_min_account_age [value]` (env `BOUNTY_INVITE_MIN_ACCOUNT_AGE`, domyślnie **14**, 0 wyłącza): zaproszenie nie daje nagrody, jeśli konto Discord zaproszonej osoby było w chwili dołączenia młodsze niż tyle dni (status `skipped`, powód `account_too_new`, widoczny tylko w logu admina). Ta reguła nie może pojawiać się w żadnym tekście dla graczy (`/zaproszenia`, komunikaty, podpowiedzi).
