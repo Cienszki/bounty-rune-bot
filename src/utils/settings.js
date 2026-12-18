@@ -33,6 +33,23 @@ export const SETTINGS = {
     env: 'BOUNTY_SEND_TAX_PERCENT', def: 10, min: 0, max: 100, int: true, scale: 1,
     label: 'Podatek od przelewu /send (min. 1 Gold, gdy > 0)', unit: '%',
   },
+  invite_reward: {
+    env: 'BOUNTY_INVITE_REWARD', def: 10, min: 0, max: 100000, int: true, scale: 1,
+    label: 'Nagroda za zaproszenie (Złoto)', unit: 'Złota',
+  },
+  invite_delay_days: {
+    env: 'BOUNTY_INVITE_DELAY_DAYS', def: 7, min: 0, max: 365, int: true, scale: 1,
+    label: 'Po ilu dniach pobytu wypłacić nagrodę', unit: 'dni',
+  },
+  invite_weekly_cap: {
+    env: 'BOUNTY_INVITE_WEEKLY_CAP', def: 20, min: 1, max: 1000, int: true, scale: 1,
+    label: 'Limit nagradzanych zaproszeń na osobę na 7 dni', unit: 'zaproszeń',
+  },
+  // Hidden rule: never mention it in texts shown to regular users.
+  invite_min_account_age: {
+    env: 'BOUNTY_INVITE_MIN_ACCOUNT_AGE', def: 14, min: 0, max: 365, int: true, scale: 1,
+    label: 'Minimalny wiek konta zaproszonego (dni)', unit: 'dni',
+  },
   roshan_entry: {
     env: 'BOUNTY_ROSHAN_ENTRY', def: 50, min: 1, max: 100000, int: true, scale: 1,
     label: 'Wpisowe do walki z Roshanem (na gracza)', unit: 'Gold',

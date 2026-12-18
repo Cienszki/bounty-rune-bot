@@ -9,6 +9,10 @@ const BOUNTY_ROWS = [
   ['duel_stake', 'bounty_duel_stake'],
   ['give_cooldown_days', 'give_cooldown_days'],
   ['send_tax_percent', 'send_tax_percent'],
+  ['invite_reward', 'invite_reward'],
+  ['invite_delay_days', 'invite_delay_days'],
+  ['invite_weekly_cap', 'invite_weekly_cap'],
+  ['invite_min_account_age', 'invite_min_account_age'],
 ];
 
 const ROSHAN_ROWS = [
